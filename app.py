@@ -80,6 +80,43 @@ if 'recaudo_finalizado' not in st.session_state:
 if 'pdf_recaudo_path' not in st.session_state:
     st.session_state.pdf_recaudo_path = None
 
+if 'garantia_generada' not in st.session_state:
+    st.session_state.garantia_generada = None
+
+def emitir_garantia_api(dat_c: dict, producto: str, fecha_venta: str, modalidad: str, dias_garantia: int = 365, observaciones: str = "") -> dict:
+    try:
+        url = st.secrets.get("CERTIGARANTIA_API_URL", "")
+        api_key = st.secrets.get("CERTIGARANTIA_API_KEY", "")
+        if not url or not api_key:
+            return {"ok": False, "error": "Faltan credenciales CERTIGARANTIA_API_URL o CERTIGARANTIA_API_KEY en secrets."}
+
+        tel_raw = "".join(c for c in str(dat_c.get("telefono", "")) if c.isdigit())
+        if tel_raw and not tel_raw.startswith("57"):
+            tel_raw = f"57{tel_raw}"
+
+        payload = {
+            "cliente": {
+                "nombre_completo": dat_c.get("nombre", "").strip(),
+                "documento": str(dat_c.get("cedula", "")).strip(),
+                "telefono_whatsapp": tel_raw
+            },
+            "ticket": {
+                "producto_servicio": producto.strip(),
+                "modalidad_pago": modalidad,
+                "fecha_compra": fecha_venta,
+                "dias_garantia": dias_garantia,
+                "observaciones_entrega": observaciones
+            }
+        }
+        headers = {
+            "x-api-key": api_key,
+            "Content-Type": "application/json"
+        }
+        resp = requests.post(url, json=payload, headers=headers, timeout=12)
+        return resp.json()
+    except Exception as e_api:
+        return {"ok": False, "error": str(e_api)}
+
 # Inicializar estados de sesión nativos
 if "user_auth" not in st.session_state:
     st.session_state.user_auth = None
@@ -417,7 +454,142 @@ with st.sidebar:
     )
     
     st.write("---")
+
+# -------------------------------------------------------------------------
+# FUNCIONES AUXILIARES: COMPROBANTES DE VENTA (ESTILO TICKET POS)
+# -------------------------------------------------------------------------
+
+def generar_ticket_html(datos_venta, datos_cliente, plan_cuotas):
+    """
+    Genera la estructura HTML/CSS con paleta premium clara para el ticket POS.
+    """
+    def f_moneda(v): return f"$ {v:,.0f}".replace(",", ".")
     
+    # Construcción dinámica de las filas de amortización (cuotas)
+    filas_cuotas_html = ""
+    for idx, cuota in enumerate(plan_cuotas):
+        filas_cuotas_html += f"""
+        <tr style="border-bottom: 1px dashed #e2e8f0; font-size: 12px;">
+            <td style="padding: 4px 0; color: #475569;">Cuota {idx+1}</td>
+            <td style="padding: 4px 0; color: #475569; text-align: center;">{cuota['fecha']}</td>
+            <td style="padding: 4px 0; color: #1e293b; text-align: right; font-weight: 500;">{f_moneda(cuota['monto'])}</td>
+        </tr>
+        """
+
+    ticket_html = f"""
+    <div style="max-width: 360px; background-color: #ffffff; padding: 15px; border: 1px solid #e2e8f0; border-radius: 6px; font-family: Arial, sans-serif; color: #1e293b; margin: 0 auto;">
+        <!-- Encabezado -->
+        <div style="text-align: center; margin-bottom: 12px;">
+            <h3 style="margin: 0; font-size: 18px; color: #0284c7; font-weight: 700;">CJ&D SUMINISTROS</h3>
+            <p style="margin: 2px 0; font-size: 11px; color: #64748b;">Sede: {datos_venta.get('nombre_sede', 'General')}</p>
+        </div>
+        
+        <div style="border-top: 2px dashed #cbd5e1; margin: 8px 0;"></div>
+        
+        <!-- Info de Transacción -->
+        <div style="margin-bottom: 12px; font-size: 12px; line-height: 1.4;">
+            <table style="width: 100%;">
+                <tr>
+                    <td style="color: #64748b;"><strong>COMPROBANTE:</strong></td>
+                    <td style="text-align: right; color: #0284c7; font-weight: bold;">TS-#00{datos_venta.get('venta_id')}</td>
+                </tr>
+                <tr>
+                    <td style="color: #64748b;"><strong>CLIENTE:</strong></td>
+                    <td style="text-align: right; font-weight: 500;">{datos_cliente.get('nombre')}</td>
+                </tr>
+                <tr>
+                    <td style="color: #64748b;"><strong>CÉDULA/NIT:</strong></td>
+                    <td style="text-align: right; color: #475569;">{datos_cliente.get('cedula')}</td>
+                </tr>
+            </table>
+        </div>
+        
+        <div style="border-top: 1px solid #e2e8f0; margin: 8px 0;"></div>
+        
+        <!-- Detalle de Producto -->
+        <div style="margin-bottom: 12px;">
+            <table style="width: 100%; font-size: 12px;">
+                <tr style="font-weight: 600; color: #334155; border-bottom: 1px solid #cbd5e1;">
+                    <td style="padding-bottom: 4px;">Descripción</td>
+                    <td style="text-align: right; padding-bottom: 4px;">Total</td>
+                </tr>
+                <tr>
+                    <td style="padding: 6px 0; color: #1e293b;">{datos_venta.get('producto')}</td>
+                    <td style="text-align: right; padding: 6px 0; font-weight: 600;">{f_moneda(datos_venta.get('monto_total'))}</td>
+                </tr>
+            </table>
+        </div>
+        
+        <div style="border-top: 1px solid #e2e8f0; margin: 8px 0;"></div>
+        
+        <!-- Resumen -->
+        <div style="background-color: #f8fafc; padding: 8px; border-radius: 4px; margin-bottom: 12px; font-size: 12px;">
+            <table style="width: 100%;">
+                <tr>
+                    <td style="color: #475569;">Cuota Inicial:</td>
+                    <td style="text-align: right; color: #475569;">{f_moneda(datos_venta.get('cuota_inicial'))}</td>
+                </tr>
+                <tr style="font-weight: 700; color: #0284c7;">
+                    <td style="padding-top: 4px;">Saldo Financiar:</td>
+                    <td style="text-align: right; padding-top: 4px;">{f_moneda(datos_venta.get('monto_total') - datos_venta.get('cuota_inicial'))}</td>
+                </tr>
+            </table>
+        </div>
+        
+        <!-- Cronograma -->
+        <div style="margin-bottom: 12px;">
+            <p style="margin: 0 0 4px 0; font-size: 11px; color: #64748b; font-weight: bold; text-transform: uppercase;">Cronograma de Pagos</p>
+            <table style="width: 100%; border-collapse: collapse;">
+                <tbody>
+                    {filas_cuotas_html}
+                </tbody>
+            </table>
+        </div>
+        
+        <div style="text-align: center; margin-top: 15px; font-size: 9px; color: #94a3b8; line-height: 1.3;">
+            <p style="margin: 0; font-weight: 500; color: #64748b;">Soporte de Venta Interna</p>
+        </div>
+    </div>
+    """
+    return ticket_html
+
+
+@st.dialog("📄 Comprobante de Venta - CJ&D")
+def mostrar_modal_ticket(venta_row, cliente_row, plan_cuotas):
+    """
+    Despliega el modal emergente con aislamiento de iframe para la impresión física.
+    """
+    html_content = generar_ticket_html(venta_row, cliente_row, plan_cuotas)
+    
+    # Contenedor visual del ticket
+    st.html(html_content)
+    st.write("")
+    
+    c_mod1, c_mod2 = st.columns(2)
+    with c_mod1:
+        # Script JS inyectado localmente para forzar al navegador a imprimir únicamente la vista del ticket
+        js_print = """
+        <script>
+            function imprimirTicket() {
+                var iframe = document.getElementsByTagName('iframe')[0];
+                if (iframe) {
+                    var contenido = iframe.contentWindow;
+                    contenido.focus();
+                    contenido.print();
+                } else {
+                    window.print();
+                }
+            }
+        </script>
+        <button onclick="imprimirTicket()" style="width:100%; padding:9px; background-color:#0284c7; color:white; border:none; border-radius:4px; font-weight:bold; cursor:pointer; font-size:14px;">
+            🖨️ Imprimir Ticket
+        </button>
+        """
+        st.components.v1.html(js_print, height=45)
+        
+    with c_mod2:
+        if st.button("❌ Cerrar Ventana", use_container_width=True):
+            st.rerun()    
 
 if choice != "Nueva Venta":
     st.session_state.venta_finalizada = False
@@ -488,7 +660,10 @@ if choice == "📊 Tablero de Control":
         c5.metric("⚠️ Cartera Vencida", f"${int(cartera_vencida):,}", delta=f"-${int(cartera_vencida):,}" if cartera_vencida > 0 else None, delta_color="inverse")
         
         st.divider()
-        st.metric("Utilidad Bruta Proyectada", f"${int(utilidad):,}")
+        disponible_banco = recaudado - total_costos_op
+        col_u1, col_u2 = st.columns(2)
+        col_u1.metric("Utilidad Bruta Proyectada", f"${int(utilidad):,}")
+        col_u2.metric("Disponible en Banco", f"${int(disponible_banco):,}")
         
         # -------------------------------------------------------------------------
         # NUEVA SECCIÓN: DETALLE DE CUENTAS EN MORA (REQUERIDO)
@@ -663,10 +838,24 @@ elif choice == "Nueva Venta":
     
     if st.session_state.get('venta_finalizada'):
         st.success("✅ Venta registrada correctamente.")
+        
+        gar = st.session_state.get('garantia_generada')
+        if gar and gar.get("ok"):
+            with st.container(border=True):
+                st.info(f"🛡️ **Certificado de Garantía Digital Emitido:** `{gar['codigo_ticket']}` (Vence: {gar['fecha_vencimiento']})")
+                cg1, cg2 = st.columns(2)
+                cg1.link_button("📲 Enviar Garantía por WhatsApp", gar["whatsapp_link"], type="primary", use_container_width=True)
+                cg2.link_button("👁️ Ver Certificado y QR", gar["url_certificado"], use_container_width=True)
+        elif gar and not gar.get("ok"):
+            st.warning(f"⚠️ La venta se guardó, pero no se pudo emitir la garantía automática: {gar.get('error')}")
+
         with open(st.session_state.pdf_path, "rb") as f:
             st.download_button("📥 DESCARGAR CONTRATO (3 PÁGINAS)", f, file_name="Contrato_Legal_CJD.pdf", type="primary")
         if st.button("Registrar Nueva Venta"):
-            st.session_state.venta_finalizada = False; st.session_state.pdf_path = None; st.rerun()
+            st.session_state.venta_finalizada = False
+            st.session_state.pdf_path = None
+            st.session_state.garantia_generada = None
+            st.rerun()
     else:
         # -------------------------------------------------------------------------
         # CONTROL DE AUDITORÍA: El Admin ve todo, el Vendedor solo lo suyo
@@ -818,8 +1007,18 @@ elif choice == "Nueva Venta":
                     )
                     # -------------------------------------------------------------------------
                     
+                    modalidad_venta = "Contado" if inic >= precio else "Crédito"
+                    st.session_state.garantia_generada = emitir_garantia_api(
+                        dat_c=dat_c,
+                        producto=art,
+                        fecha_venta=str(fecha_v),
+                        modalidad=modalidad_venta,
+                        dias_garantia=365,
+                        observaciones=f"Venta #{v_id} registrada en CJ&D Suministros ({nombre_sede})"
+                    )
                     st.session_state.pdf_path = generar_pdf_contrato({"producto": art, "monto_total": precio, "cuota_inicial": inic}, df_cuo, dat_c, v_id)
-                    st.session_state.venta_finalizada = True; st.rerun()
+                    st.session_state.venta_finalizada = True
+                    st.rerun()
 
 elif choice == "Control de Cartera":
     st.header("Gestión de Recaudo y Auditoría de Utilidad")
@@ -834,8 +1033,8 @@ elif choice == "Control de Cartera":
             st.session_state.pdf_recaudo_path = None
             st.rerun()
     else:
-        # --- FILTRO POR SEDE EN LA CONSULTA ---
-        query_v = supabase.table("ventas").select("*, clientes(*)")
+        # --- FILTRO POR SEDE EN LA CONSULTA (CON ABONOS PARA CALCULAR SALDO PENDIENTE) ---
+        query_v = supabase.table("ventas").select("*, clientes(*), plan_pagos(pagado)").neq("estado", "Anulado")
         
         # Si no es admin, solo ve las ventas de su sede asignada
         if not es_admin:
@@ -844,13 +1043,34 @@ elif choice == "Control de Cartera":
         res = query_v.execute()
         
         if res.data:
+            # 1. Filtrar únicamente ventas con saldo pendiente (> 0)
+            ventas_pendientes = []
+            for v in res.data:
+                pagado_cuotas = sum(float(c.get('pagado') or 0) for c in (v.get('plan_pagos') or []))
+                saldo_calc = float(v['monto_total']) - float(v.get('cuota_inicial') or 0) - pagado_cuotas
+                if saldo_calc > 0:
+                    ventas_pendientes.append(v)
+
+            if not ventas_pendientes:
+                st.success("✅ No hay ventas con saldo pendiente por recaudar en esta sede.")
+                st.stop()
+
+            # 2. Ordenar alfabéticamente por nombre de cliente (A -> Z) y producto
+            ventas_ordenadas = sorted(
+                ventas_pendientes,
+                key=lambda x: (
+                    x['clientes']['nombre'].strip().upper(),
+                    x['producto'].strip().upper()
+                )
+            )
+
             # --- BUSCADOR RESTAURADO ---
-            opciones = {f"{v['clientes']['nombre']} - {v['producto']} (ID: {v['id']})": v for v in res.data}
+            opciones = {f"{v['clientes']['nombre']} - {v['producto']} (ID: {v['id']})": v for v in ventas_ordenadas}
             busqueda = st.text_input("🔍 Buscar Cliente o Producto")
             filtered_options = [opt for opt in opciones.keys() if busqueda.lower() in opt.lower()]
             
             if not filtered_options:
-                st.warning("No se encontraronコインcidencias.")
+                st.warning("No se encontraron coincidencias.")
                 st.stop()
                 
             seleccion = st.selectbox("Seleccione la Venta para Recaudo", filtered_options)
@@ -899,10 +1119,16 @@ elif choice == "Control de Cartera":
             # --- TABLA DE CUOTAS PROTEGIDA ---
             st.subheader("Plan de Pagos")
             if not df_recaudo.empty:
-                df_visual = df_recaudo[["numero_cuota", "fecha_vencimiento", "monto", "pagado", "estado"]].sort_values("numero_cuota")
-                df_visual['monto'] = df_visual['monto'].apply(lambda x: f"${int(x):,}")
-                df_visual['pagado'] = df_visual['pagado'].apply(lambda x: f"${int(x):,}")
-                st.dataframe(df_visual, use_container_width=True, hide_index=True)
+                df_visual = df_recaudo[["numero_cuota", "fecha_vencimiento", "monto", "pagado", "estado"]].sort_values("numero_cuota").copy()
+                df_visual['monto'] = df_visual['monto'].apply(lambda x: f"${int(x):,}" if pd.notna(x) else "$0")
+                df_visual['pagado'] = df_visual['pagado'].apply(lambda x: f"${int(x):,}" if pd.notna(x) else "$0")
+                
+                def sombrear_canceladas(row):
+                    if row['estado'] == 'Cancelada':
+                        return ['background-color: #dcfce7; color: #166534; font-weight: 500;'] * len(row)
+                    return [''] * len(row)
+
+                st.dataframe(df_visual.style.apply(sombrear_canceladas, axis=1), use_container_width=True, hide_index=True)
             else:
                 st.warning("⚠️ No se encontraron cuotas generadas para esta venta en la base de datos.")
             
@@ -914,12 +1140,13 @@ elif choice == "Control de Cartera":
             
             if st.button("Procesar Recibo", type="primary"):
                 if monto_abono > 0:
-                    # Se inserta el pago asignando la sede actual del operador
+                    # Se inserta el pago asignando la sede actual del operador y estado Aprobado
                     supabase.table("pagos").insert({
                         "venta_id": v_sel['id'], 
                         "monto": monto_abono, 
                         "metodo_pago": metodo, 
                         "fecha_pago": str(datetime.now().date()),
+                        "estado": "Aprobado",
                         "sede_id": mi_sede_id
                     }).execute()
                     
@@ -942,50 +1169,50 @@ elif choice == "Control de Cartera":
                     st.rerun()
 
 elif choice == "Historial de Ventas":
-    st.header("Auditoría de Ventas y Firma de Contratos")
-    st.info(f"Visualizando registros de la sede: **{nombre_sede}**")
-    
-    # --- CONSULTA CON FILTRO MULTI-SEDE ---
-    query_h = supabase.table("ventas").select("*, clientes(*)")
-    
-    # Si el perfil no es Administrador, solo recupera ventas de su propia sede
-    if not es_admin:
-        query_h = query_h.eq("sede_id", mi_sede_id)
-        
-    hist = query_h.order("fecha_venta", desc=True).execute()
-    
-    if hist.data:
-        # --- BUSCADOR INTEGRADO ---
-        opciones_hist = {f"{r['fecha_venta']} | {r['clientes']['nombre']} - {r['producto']} (ID: {r['id']})": r for r in hist.data}
-        busqueda_hist = st.text_input("🔍 Buscar en Historial (Nombre, Producto o Fecha)")
-        
-        filtered_hist = [opt for opt in opciones_hist.keys() if busqueda_hist.lower() in opt.lower()]
-        
-        if not filtered_hist:
-            st.warning("No se encontraron registros que coincidan con la búsqueda.")
-        else:
-            for seleccion in filtered_hist:
-                r = opciones_hist[seleccion]
-                with st.expander(seleccion):
-                    c_h1, c_h2 = st.columns([1, 1])
-                    with c_h1:
-                        st.write(f"**Venta:** ${int(r['monto_total']):,} | **Costo:** ${int(r['costo_compra']):,}")
-                        
-                        # --- SECCIÓN DE CARGA DE DOCUMENTOS SOPORTE ---
-                        st.divider()
-                        st.subheader("📁 Documentos Soporte")
-                        
-                        # Visualización del Contrato Firmado (Trazabilidad)
-                        if r.get('url_contrato'):
-                            st.success("✅ Contrato Digitalizado en Nube")
-                            st.link_button("📄 Ver Contrato Oficial", r['url_contrato'], use_container_width=True)
-                            st.divider()
+   st.header("Auditoría de Ventas y Firma de Contratos")
+   st.info(f"Visualizando registros de la sede: **{nombre_sede}**")
+   
+   # --- CONSULTA CON FILTRO MULTI-SEDE ---
+   query_h = supabase.table("ventas").select("*, clientes(*)")
+   
+   # Si el perfil no es Administrador, solo recupera ventas de su propia sede
+   if not es_admin:
+       query_h = query_h.eq("sede_id", mi_sede_id)
+       
+   hist = query_h.order("fecha_venta", desc=True).execute()
+   
+   if hist.data:
+       # --- BUSCADOR INTEGRADO ---
+       opciones_hist = {f"{r['fecha_venta']} | {r['clientes']['nombre']} - {r['producto']} (ID: {r['id']})": r for r in hist.data}
+       busqueda_hist = st.text_input("🔍 Buscar en Historial (Nombre, Producto o Fecha)")
+       
+       filtered_hist = [opt for opt in opciones_hist.keys() if busqueda_hist.lower() in opt.lower()]
+       
+       if not filtered_hist:
+           st.warning("No se encontraron registros que coincidan con la búsqueda.")
+       else:
+           for seleccion in filtered_hist:
+               r = opciones_hist[seleccion]
+               with st.expander(seleccion):
+                   c_h1, c_h2 = st.columns([1, 1])
+                   with c_h1:
+                       st.write(f"**Venta:** ${int(r['monto_total']):,} | **Costo:** ${int(r['costo_compra']):,}")
+                       
+                       # --- SECCIÓN DE CARGA DE DOCUMENTOS SOPORTE ---
+                       st.divider()
+                       st.subheader("📁 Documentos Soporte")
+                       
+                       # Visualización del Contrato Firmado (Trazabilidad)
+                       if r.get('url_contrato'):
+                           st.success("✅ Contrato Digitalizado en Nube")
+                           st.link_button("📄 Ver Contrato Oficial", r['url_contrato'], use_container_width=True)
+                           st.divider()
  
-                        up_doc, up_fac = st.columns(2)
-                        
-                        with up_doc:
-                            file_doc = st.file_uploader(f"Cédula Cliente (ID {r['id']})", type=['pdf', 'jpg', 'png'], key=f"doc_{r['id']}")
-                            if file_doc and st.button("Subir Cédula", key=f"btn_doc_{r['id']}"):
+                       up_doc, up_fac = st.columns(2)
+                       
+                       with up_doc:
+                           file_doc = st.file_uploader(f"Cédula Cliente (ID {r['id']})", type=['pdf', 'jpg', 'png'], key=f"doc_{r['id']}")
+                           if file_doc and st.button("Subir Cédula", key=f"btn_doc_{r['id']}"):
                                 path_doc = f"cedulas/c_{r['id']}_{file_doc.name}"
                                 supabase.storage.from_("soportes").upload(
                                     path=path_doc, 
@@ -995,92 +1222,194 @@ elif choice == "Historial de Ventas":
                                 supabase.table("ventas").update({"doc_cliente_path": path_doc}).eq("id", r['id']).execute()
                                 st.success("Cédula cargada.")
                                 st.rerun() 
-                            
-                            if r.get('doc_cliente_path'):
+                           
+                           if r.get('doc_cliente_path'):
                                 res_url_doc = supabase.storage.from_("soportes").get_public_url(r['doc_cliente_path'])
                                 url_doc = res_url_doc if isinstance(res_url_doc, str) else res_url_doc.public_url
                                 st.link_button("👁️ Ver Cédula", url_doc)
  
-                        with up_fac:
-                            file_fac = st.file_uploader(f"Factura Compra (ID {r['id']})", type=['pdf', 'jpg', 'png'], key=f"fac_{r['id']}")
-                            if file_fac and st.button("Subir Factura", key=f"btn_fac_{r['id']}"):
-                                path_fac = f"facturas/f_{r['id']}_{file_fac.name}"
-                                supabase.storage.from_("soportes").upload(
-                                    path=path_fac, 
-                                    file=file_fac.getvalue(),
-                                    file_options={"content-type": file_fac.type, "upsert": "true"}
-                                )
-                                supabase.table("ventas").update({"fac_compra_path": path_fac}).eq("id", r['id']).execute()
-                                st.success("Factura cargada.")
-                                st.rerun() 
-                            
-                            if r.get('fac_compra_path'):
+                       with up_fac:
+                           file_fac = st.file_uploader(f"Factura Compra (ID {r['id']})", type=['pdf', 'jpg', 'png'], key=f"fac_{r['id']}")
+                           if file_fac and st.button("Subir Factura", key=f"btn_fac_{r['id']}"):
+                               path_fac = f"facturas/f_{r['id']}_{file_fac.name}"
+                               supabase.storage.from_("soportes").upload(
+                                   path=path_fac, 
+                                   file=file_fac.getvalue(),
+                                   file_options={"content-type": file_fac.type, "upsert": "true"}
+                               )
+                               supabase.table("ventas").update({"fac_compra_path": path_fac}).eq("id", r['id']).execute()
+                               st.success("Factura cargada.")
+                               st.rerun() 
+                           
+                           if r.get('fac_compra_path'):
                                 res_url_fac = supabase.storage.from_("soportes").get_public_url(r['fac_compra_path'])
                                 url_fac = res_url_fac if isinstance(res_url_fac, str) else res_url_fac.public_url
                                 st.link_button("👁️ Ver Factura", url_fac)
-                        
-                        st.divider()
-                        if st.button(f"🔗 Enlace Firma Remota #{r['id']}", key=f"rem_{r['id']}"):
-                            link_remoto = f"https://cjd-firma-digital.streamlit.app/?id={r['id']}"
-                            st.success("Enlace listo:")
-                            st.code(link_remoto)
-                        
-                        if st.button(f"Reimprimir Contrato Sin Firma #{r['id']}", key=f"re_{r['id']}"):
-                            p_p = supabase.table("plan_pagos").select("*").eq("venta_id", r['id']).order("numero_cuota").execute()
-                            df_p_p = pd.DataFrame(p_p.data).rename(columns={"numero_cuota": "Cuota", "fecha_vencimiento": "Fecha Vencimiento", "monto": "Monto"})
-                            # Pasamos metadatos como None para la reimpresión sin firma
-                            path_dup = generar_pdf_contrato(r, df_p_p, r['clientes'], r['id'], metadatos=None)
-                            with open(path_dup, "rb") as f_dup:
-                                st.download_button("Descargar PDF", f_dup, file_name=f"Contrato_CJD_{r['id']}.pdf")
-                     
-                    with c_h2:
-                        st.subheader("🖋️ Firma Presencial")
-                        # Mantenemos la versión v7 que usted ya tiene operativa
-                        canvas_id = f"canvas_v7_{r['id']}_{r['fecha_venta'].replace('-', '')}"
-                        canvas_result = st_canvas(fill_color="rgba(255, 255, 255, 0)", stroke_width=3, stroke_color="#000000", background_color="#eeeeee", height=150, width=400, drawing_mode="freedraw", key=canvas_id, update_streamlit=True)
-                        
-                        if st.button(f"Generar Contrato Firmado #{r['id']}", key=f"f_btn_{r['id']}"):
-                            if canvas_result.image_data is not None:
-                                img = Image.fromarray(canvas_result.image_data.astype('uint8'), 'RGBA')
-                                
-                                # Captura de evidencia para auditoría
-                                metadatos_audit = {
-                                    "ip": socket.gethostbyname(socket.gethostname()), 
-                                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                }
-                                
-                                with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp_firma:
-                                    img.save(tmp_firma.name)
-                                    p_p = supabase.table("plan_pagos").select("*").eq("venta_id", r['id']).order("numero_cuota").execute()
-                                    df_p_p = pd.DataFrame(p_p.data).rename(columns={"numero_cuota": "Cuota", "fecha_vencimiento": "Fecha Vencimiento", "monto": "Monto"})
-                                    
-                                    # Generación del PDF (La función ahora estampa la evidencia en todas las hojas)
-                                    path_firmado = generar_pdf_contrato(r, df_p_p, r['clientes'], r['id'], ruta_firma_cliente=tmp_firma.name, metadatos=metadatos_audit)
-                                    
-                                    # --- SUBIDA AUTOMÁTICA ---
-                                    nombre_nube = f"contrato_firmado_{r['id']}_{int(datetime.now().timestamp())}.pdf"
-                                    with open(path_firmado, "rb") as f_upload:
-                                        supabase.storage.from_("contratos").upload(
-                                            path=nombre_nube,
-                                            file=f_upload,
-                                            file_options={"content-type": "application/pdf", "upsert": "true"}
-                                        )
-                                    
-                                    # Obtener URL y guardar en tabla ventas
-                                    res_url_nube = supabase.storage.from_("contratos").get_public_url(nombre_nube)
-                                    url_final = res_url_nube if isinstance(res_url_nube, str) else res_url_nube.public_url
-                                    supabase.table("ventas").update({"url_contrato": url_final}).eq("id", r['id']).execute()
-                                    
-                                    st.success("✅ Contrato firmado y guardado con evidencia en todas las hojas.")
-                                    st.rerun() 
-                            else:
-                                st.warning("Capture la firma antes de generar.")
-    else:
-        st.info(f"No hay ventas registradas en la sede {nombre_sede}.")
+                          
+                       st.divider()
+                       if st.button(f"🔗 Enlace Firma Remota #{r['id']}", key=f"rem_{r['id']}"):
+                           link_remoto = f"https://cjd-firma-digital.streamlit.app/?id={r['id']}"
+                           st.success("Enlace listo:")
+                           st.code(link_remoto)
+                       
+                       if st.button(f"Reimprimir Contrato Sin Firma #{r['id']}", key=f"re_{r['id']}"):
+                           p_p = supabase.table("plan_pagos").select("*").eq("venta_id", r['id']).order("numero_cuota").execute()
+                           df_p_p = pd.DataFrame(p_p.data).rename(columns={"numero_cuota": "Cuota", "fecha_vencimiento": "Fecha Vencimiento", "monto": "Monto"})
+                           path_dup = generar_pdf_contrato(r, df_p_p, r['clientes'], r['id'], metadatos=None)
+                           with open(path_dup, "rb") as f_dup:
+                               st.download_button("Descargar PDF", f_dup, file_name=f"Contrato_CJD_{r['id']}.pdf")
+
+                       # --- ADICIÓN CORRECTA: Botón e integración directa del Ticket POS ---
+                       if st.button(f"📄 Generar Ticket POS #{r['id']}", key=f"tkt_{r['id']}", use_container_width=True):
+                           p_p_tkt = supabase.table("plan_pagos").select("*").eq("venta_id", r['id']).order("numero_cuota").execute()
+                           datos_venta = {
+                               "venta_id": r['id'],
+                               "nombre_sede": nombre_sede,
+                               "producto": r['producto'],
+                               "monto_total": int(r['monto_total']),
+                               "cuota_inicial": int(r['cuota_inicial'])
+                           }
+                           datos_cliente = {
+                               "nombre": r['clientes']['nombre'],
+                               "cedula": r['clientes']['cedula']
+                           }
+                           plan_cuotas = [
+                               {"fecha": c['fecha_vencimiento'], "monto": int(c['monto'])} 
+                               for c in p_p_tkt.data
+                           ]
+                           mostrar_modal_ticket(datos_venta, datos_cliente, plan_cuotas)
+                           
+                   with c_h2:
+                       st.subheader("🖋️ Firma Presencial")
+                       canvas_id = f"canvas_v7_{r['id']}_{r['fecha_venta'].replace('-', '')}"
+                       canvas_result = st_canvas(fill_color="rgba(255, 255, 255, 0)", stroke_width=3, stroke_color="#000000", background_color="#eeeeee", height=150, width=400, drawing_mode="freedraw", key=canvas_id, update_streamlit=True)
+                       
+                       if st.button(f"Generar Contrato Firmado #{r['id']}", key=f"f_btn_{r['id']}"):
+                           if canvas_result.image_data is not None:
+                               img = Image.fromarray(canvas_result.image_data.astype('uint8'), 'RGBA')
+                               
+                               metadatos_audit = {
+                                   "ip": socket.gethostbyname(socket.gethostname()), 
+                                   "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                               }
+                               
+                               with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp_firma:
+                                   img.save(tmp_firma.name)
+                                   p_p = supabase.table("plan_pagos").select("*").eq("venta_id", r['id']).order("numero_cuota").execute()
+                                   df_p_p = pd.DataFrame(p_p.data).rename(columns={"numero_cuota": "Cuota", "fecha_vencimiento": "Fecha Vencimiento", "monto": "Monto"})
+                                   
+                                   path_firmado = generar_pdf_contrato(r, df_p_p, r['clientes'], r['id'], ruta_firma_cliente=tmp_firma.name, metadatos=metadatos_audit)
+                                   
+                                   nombre_nube = f"contrato_firmado_{r['id']}_{int(datetime.now().timestamp())}.pdf"
+                                   with open(path_firmado, "rb") as f_upload:
+                                       supabase.storage.from_("contratos").upload(
+                                           path=nombre_nube,
+                                           file=f_upload,
+                                           file_options={"content-type": "application/pdf", "upsert": "true"}
+                                       )
+                                   
+                                   res_url_nube = supabase.storage.from_("contratos").get_public_url(nombre_nube)
+                                   url_final = res_url_nube if isinstance(res_url_nube, str) else res_url_nube.public_url
+                                   supabase.table("ventas").update({"url_contrato": url_final}).eq("id", r['id']).execute()
+                                   
+                                   st.success("✅ Contrato firmado y guardado con evidencia en todas las hojas.")
+                                   st.rerun() 
+                           else:
+                               st.warning("Capture la firma antes de generar.")
+   else:
+       st.info(f"No hay ventas registradas en la sede {nombre_sede}.")
 
 elif choice == "Gestión de Cobranza":
     st.header("📋 Gestión de Cobranza y Cartera")
     st.info(f"Vencimientos programados para la sede: **{nombre_sede}**")
+
+    # =========================================================================
+    # BANDEJA DE VALIDACIÓN: PAGOS REPORTADOS DESDE EL PORTAL DE CLIENTES
+    # =========================================================================
+    query_pend = supabase.table("pagos").select(
+        "*, ventas!inner(id, producto, cliente_id, sede_id, clientes(nombre, cedula))"
+    ).eq("estado", "Pendiente")
+
+    if not es_admin:
+        query_pend = query_pend.eq("sede_id", mi_sede_id)
+
+    res_pendientes = query_pend.order("fecha_pago", desc=True).execute()
+
+    if res_pendientes.data:
+        st.warning(f"🔔 **Atención:** Tienes **{len(res_pendientes.data)} pago(s) reportado(s)** por clientes pendientes de verificación bancaria.")
+        
+        with st.expander("📥 Revisar y Aprobar Comprobantes Reportados", expanded=True):
+            for p in res_pendientes.data:
+                venta_info = p.get("ventas") or {}
+                cliente_info = venta_info.get("clientes") or {}
+                
+                with st.container(border=True):
+                    c_p1, c_p2, c_p3 = st.columns([2, 1.3, 1.4])
+                    
+                    with c_p1:
+                        st.markdown(f"**Cliente:** {cliente_info.get('nombre', 'N/A')} *(C.C. {cliente_info.get('cedula', 'N/A')})*")
+                        st.markdown(f"**Producto:** {venta_info.get('producto', 'N/A')} *(Venta #{p['venta_id']})*")
+                        st.write(f"**Detalle:** {p.get('metodo_pago')} | **Fecha Reporte:** {p.get('fecha_pago')}")
+                        st.markdown(f"#### Valor Transferido: **${int(p['monto']):,}**")
+                    
+                    with c_p2:
+                        st.write("**Soporte Adjunto:**")
+                        if p.get("comprobante"):
+                            st.link_button("👁️ Ver Comprobante", p["comprobante"], use_container_width=True)
+                        else:
+                            st.caption("Sin archivo adjunto")
+                    
+                    with c_p3:
+                        st.write("**Validación:**")
+                        # --- BOTÓN APROBAR ---
+                        if st.button("✅ Aprobar Pago", key=f"apr_pago_{p['id']}", type="primary", use_container_width=True):
+                            # 1. Consultar cuotas pendientes de la venta ordenadas cronológicamente
+                            cuotas_v = supabase.table("plan_pagos").select("*").eq("venta_id", p['venta_id']).neq("estado", "Cancelada").order("numero_cuota").execute()
+                            
+                            if cuotas_v.data:
+                                monto_disponible = float(p['monto'])
+                                
+                                for c_pend in cuotas_v.data:
+                                    if monto_disponible <= 0:
+                                        break
+                                    saldo_c = float(c_pend['monto']) - float(c_pend.get('pagado') or 0)
+                                    if saldo_c > 0:
+                                        abono_c = min(monto_disponible, saldo_c)
+                                        nuevo_pagado = float(c_pend.get('pagado') or 0) + abono_c
+                                        nuevo_estado = "Cancelada" if nuevo_pagado >= float(c_pend['monto']) else "Abonada"
+                                        
+                                        supabase.table("plan_pagos").update({
+                                            "pagado": nuevo_pagado,
+                                            "estado": nuevo_estado
+                                        }).eq("id", c_pend['id']).execute()
+                                        
+                                        monto_disponible -= abono_c
+                            
+                            # 2. Actualizar el estado del pago a 'Aprobado'
+                            supabase.table("pagos").update({"estado": "Aprobado"}).eq("id", p['id']).execute()
+                            
+                            # 3. Registrar trazabilidad en auditoría
+                            registrar_log(
+                                accion="MODIFICACIÓN",
+                                modulo="Cobranza",
+                                detalle=f"Aprobado pago portal #{p['id']} por ${int(p['monto']):,} para Venta #{p['venta_id']} ({cliente_info.get('nombre', '')})"
+                            )
+                            
+                            st.success("✅ Pago aprobado y descargado del plan de pagos.")
+                            st.rerun()
+                        
+                        # --- BOTÓN RECHAZAR ---
+                        if st.button("❌ Rechazar", key=f"rec_pago_{p['id']}", use_container_width=True):
+                            supabase.table("pagos").update({"estado": "Rechazado"}).eq("id", p['id']).execute()
+                            registrar_log(
+                                accion="ELIMINACIÓN",
+                                modulo="Cobranza",
+                                detalle=f"Rechazado pago portal #{p['id']} por ${int(p['monto']):,} para Venta #{p['venta_id']}"
+                            )
+                            st.error("Comprobante marcado como Rechazado.")
+                            st.rerun()
+        st.divider()
+    # =========================================================================
  
     col_f1, col_f2 = st.columns(2)
     with col_f1:
@@ -1283,5 +1612,7 @@ elif choice == "Configuración y Datos":
                 else:
                     st.info("No se encontraron coincidencias para la búsqueda.")
             else:
+                st.info("No se encontraron ventas activas.")
+st.sidebar.caption(f"Ing. Charles | Auditoría CJ&D © {datetime.now().year}")
                 st.info("No se encontraron ventas activas.")
 st.sidebar.caption(f"Ing. Charles | Auditoría CJ&D © {datetime.now().year}")
