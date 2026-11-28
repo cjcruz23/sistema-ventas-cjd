@@ -1614,5 +1614,3 @@ elif choice == "Configuración y Datos":
             else:
                 st.info("No se encontraron ventas activas.")
 st.sidebar.caption(f"Ing. Charles | Auditoría CJ&D © {datetime.now().year}")
-                st.info("No se encontraron ventas activas.")
-st.sidebar.caption(f"Ing. Charles | Auditoría CJ&D © {datetime.now().year}")
