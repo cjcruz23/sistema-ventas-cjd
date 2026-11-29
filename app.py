@@ -601,21 +601,24 @@ if choice == "📊 Tablero de Control":
                            df_v['gasto_otros'].sum())
         utilidad = total_v - total_costos_op
         
-        # Recaudado original basado en la sumatoria numérica de montos pagados de cuotas + iniciales
-        recaudado = df_p['pagado'].sum() + df_v['cuota_inicial'].sum()
-        calle = total_v - recaudado
+        # --- DESGLOSE DE RECAUDO: INICIALES + CUOTAS PACTADAS ---
+        recaudo_iniciales = float(pd.to_numeric(df_v['cuota_inicial'], errors='coerce').fillna(0).sum())
+        recaudo_pactadas = float(pd.to_numeric(df_p['pagado'], errors='coerce').fillna(0).sum())
+        recaudado = recaudo_iniciales + recaudo_pactadas
+        pendiente_recaudar = total_v - recaudado
         
-        # --- NUEVO CÁLCULO: CARTERA VENCIDA Y DESGLOSE DETALLADO ---
+        # --- CÁLCULO DE CARTERA VENCIDA (FILTRANDO RESIDUOS < $1) ---
         fecha_actual_str = datetime.now().strftime("%Y-%m-%d")
         
-        # Definición de Mora: Cuota no pagada (monto > pagado) Y fecha_vencimiento menor a hoy
-        # Se asume que si el valor de la cuota ('monto') es mayor a lo abonado ('pagado'), hay saldo pendiente
-        df_p['saldo_pendiente_cuota'] = df_p['monto'] - df_p['pagado']
-        df_mora = df_p[(df_p['saldo_pendiente_cuota'] > 0) & (df_p['fecha_vencimiento'] < fecha_actual_str)]
+        df_p['saldo_pendiente_cuota'] = pd.to_numeric(df_p['monto'], errors='coerce').fillna(0) - pd.to_numeric(df_p['pagado'], errors='coerce').fillna(0)
+        df_mora = df_p[(df_p['saldo_pendiente_cuota'] >= 1) & (df_p['fecha_vencimiento'] < fecha_actual_str)]
         cartera_vencida = df_mora['saldo_pendiente_cuota'].sum()
         
         datos_mora_detallada = []
         for _, fila in df_mora.iterrows():
+            saldo_entero = int(round(fila['saldo_pendiente_cuota']))
+            if saldo_entero <= 0:
+                continue
             venta_info = fila.get("ventas") or {}
             cliente_info = venta_info.get("clientes") or {}
             
@@ -624,24 +627,27 @@ if choice == "📊 Tablero de Control":
                 "Cédula/NIT": cliente_info.get("cedula", "N/A"),
                 "Producto/Venta": venta_info.get("producto", f"Venta #{fila.get('venta_id')}"),
                 "N° Cuota": fila.get("numero_cuota", 1),
-                "Valor Cuota Pending": f"${int(fila['saldo_pendiente_cuota']):,}",
+                "Valor Cuota Pending": f"${saldo_entero:,}",
                 "Fecha Vencimiento": fila.get("fecha_vencimiento", "N/A")
             })
         
-        # --- INTERFAZ DE MÉTRICAS PRINCIPALES (5 COLUMNAS) ---
+        # --- FILA 1 DE MÉTRICAS (5 COLUMNAS) ---
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("Ventas Totales", f"${int(total_v):,}")
-        c2.metric("Costos Totales", f"${int(total_costos_op):,}") 
-        c3.metric("Capital en Calle", f"${int(calle):,}", delta_color="inverse")
-        c4.metric("Efectivo Recaudado", f"${int(recaudado):,}")
-        # Nueva métrica visual de riesgo financiero
-        c5.metric("⚠️ Cartera Vencida", f"${int(cartera_vencida):,}", delta=f"-${int(cartera_vencida):,}" if cartera_vencida > 0 else None, delta_color="inverse")
+        c2.metric("Costos Totales", f"${int(total_costos_op):,}")
+        c3.metric("Recaudo Cuotas Iniciales", f"${int(recaudo_iniciales):,}")
+        c4.metric("Recaudo Cuotas Pactadas", f"${int(recaudo_pactadas):,}")
+        c5.metric("Total Recaudado", f"${int(recaudado):,}")
         
         st.divider()
+        
+        # --- FILA 2 DE MÉTRICAS (4 COLUMNAS EN EL ORDEN SOLICITADO) ---
         disponible_banco = recaudado - total_costos_op
-        col_u1, col_u2 = st.columns(2)
-        col_u1.metric("Utilidad Bruta Proyectada", f"${int(utilidad):,}")
-        col_u2.metric("Disponible en Banco", f"${int(disponible_banco):,}")
+        col_u1, col_u2, col_u3, col_u4 = st.columns(4)
+        col_u1.metric("Pendiente Por Recaudar", f"${int(pendiente_recaudar):,}", delta_color="inverse")
+        col_u2.metric("⚠️ Cartera Vencida", f"${int(round(cartera_vencida)):,}", delta=f"-${int(round(cartera_vencida)):,}" if cartera_vencida >= 1 else None, delta_color="inverse")
+        col_u3.metric("Utilidad Proyectada", f"${int(utilidad):,}")
+        col_u4.metric("Disponible En Banco", f"${int(disponible_banco):,}")
         
         # -------------------------------------------------------------------------
         # NUEVA SECCIÓN: DETALLE DE CUENTAS EN MORA (REQUERIDO)
