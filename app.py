@@ -1063,13 +1063,13 @@ elif choice == "Control de Cartera":
             # --- CORRECCIÓN DE INTEGRIDAD PARA EVITAR EL KEYERROR ---
             if cuotas_res.data:
                 df_recaudo = pd.DataFrame(cuotas_res.data)
-                total_parciales = df_recaudo['pagado'].sum()
+                total_parciales = float(pd.to_numeric(df_recaudo['pagado'], errors='coerce').fillna(0).sum())
             else:
                 # Si la consulta viene vacía, creamos un DataFrame con las columnas esperadas
                 df_recaudo = pd.DataFrame(columns=["id", "numero_cuota", "fecha_vencimiento", "monto", "pagado", "estado"])
                 total_parciales = 0
                 
-            cuota_inicial = v_sel['cuota_inicial']
+            cuota_inicial = float(v_sel.get('cuota_inicial') or 0)
             total_recaudado = cuota_inicial + total_parciales
             
             saldo_pendiente = v_sel['monto_total'] - total_recaudado
