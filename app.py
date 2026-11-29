@@ -1,33 +1,45 @@
+import os
+import json
 import socket
+import tempfile
+import urllib.parse
+from datetime import datetime, timedelta
+import requests
+import pandas as pd
+import plotly.express as px
+from PIL import Image
+from fpdf import FPDF
 import streamlit as st
+from supabase import create_client, Client
+from streamlit_drawable_canvas import st_canvas
+from streamlit_option_menu import option_menu
+
+# 1. CONFIGURACIÓN DE PÁGINA (SIEMPRE DEBE SER LA PRIMERA LLAMADA DE STREAMLIT)
+st.set_page_config(page_title="Sistema CJ&D - Charles", layout="wide")
+
+# 2. CONEXIÓN SEGURA A SUPABASE MEDIANTE SECRETS
+SUPABASE_URL = st.secrets["SUPABASE_URL"]
+SUPABASE_KEY = st.secrets["SUPABASE_KEY"]
+
+@st.cache_resource
+def init_connection() -> Client:
+    return create_client(SUPABASE_URL, SUPABASE_KEY)
+
+supabase = init_connection()
 
 def registrar_log(accion, modulo, detalle):
-    """
-    Registra de forma asíncrona un evento de auditoría en la base de datos.
-    Saca el usuario y rol mapeando directamente el diccionario 'user_perfil' existente.
-    """
+    """Registra eventos de auditoría sin interrumpir la operación principal."""
     try:
-        # -------------------------------------------------------------------------
-        # CORRECCIÓN DE MAPEO: Extracción desde la estructura real de su software
-        # -------------------------------------------------------------------------
         perfil = st.session_state.get("user_perfil", {})
-        
-        # Extraemos el correo o el nombre del perfil logueado
         usuario_correo = perfil.get("correo") or perfil.get("email") or perfil.get("nombre", "Anónimo")
-        
-        # Extraemos el rol (asegúrese de si su llave se llama 'rol', 'tipo_usuario' o 'perfil')
         rol_usuario = perfil.get("rol") or perfil.get("tipo_usuario", "Asesor")
-        
-        # Extraemos el ID de la sede si aplica
         sede_id = perfil.get("sede_id") or st.session_state.get("mi_sede_id", None)
-        
-        # Captura básica de IP local
         try:
             ip_origen = socket.gethostbyname(socket.gethostname())
         except Exception:
             ip_origen = "127.0.0.1"
-            
-        payload = {
+
+        supabase.table("logs_auditoria").insert({
             "usuario_correo": usuario_correo,
             "rol_usuario": rol_usuario,
             "sede_id": sede_id,
@@ -35,42 +47,11 @@ def registrar_log(accion, modulo, detalle):
             "modulo": modulo,
             "detalle": detalle,
             "ip_origen": ip_origen
-        }
-        
-        # Inserción directa en la tabla de auditoría de Supabase
-        supabase.table("logs_auditoria").insert(payload).execute()
+        }).execute()
     except Exception as e_log:
-        # Evita que un fallo en la auditoría rompa la experiencia del usuario
         print(f"Error crítico registrando auditoría: {str(e_log)}")
-        
-import streamlit as st
-from supabase import create_client, Client
-import pandas as pd
-from datetime import datetime, timedelta
-from fpdf import FPDF
-import tempfile
-import os
-import plotly.express as px
-from streamlit_drawable_canvas import st_canvas 
-from PIL import Image
-import socket 
-import requests
-import urllib.parse
-import json
 
-# 1. CONFIGURACIÓN DE CONEXIÓN
-URL_SUPABASE = st.secrets["URL_SUPABASE"]
-KEY_SUPABASE = st.secrets["KEY_SUPABASE"]
-
-@st.cache_resource
-def init_connection():
-    return create_client(URL_SUPABASE, KEY_SUPABASE)
-
-supabase = init_connection()
-
-st.set_page_config(page_title="Sistema CJ&D - Charles", layout="wide")
-
-# --- CONTROL DE ESTADO ---
+# --- CONTROL DE ESTADO (NOMBRES ORIGINALES PRESERVADOS) ---
 if 'venta_finalizada' not in st.session_state:
     st.session_state.venta_finalizada = False
 if 'pdf_path' not in st.session_state:
@@ -79,7 +60,6 @@ if 'recaudo_finalizado' not in st.session_state:
     st.session_state.recaudo_finalizado = False
 if 'pdf_recaudo_path' not in st.session_state:
     st.session_state.pdf_recaudo_path = None
-
 if 'garantia_generada' not in st.session_state:
     st.session_state.garantia_generada = None
 
@@ -108,10 +88,7 @@ def emitir_garantia_api(dat_c: dict, producto: str, fecha_venta: str, modalidad:
                 "observaciones_entrega": observaciones
             }
         }
-        headers = {
-            "x-api-key": api_key,
-            "Content-Type": "application/json"
-        }
+        headers = {"x-api-key": api_key, "Content-Type": "application/json"}
         resp = requests.post(url, json=payload, headers=headers, timeout=12)
         return resp.json()
     except Exception as e_api:
@@ -124,25 +101,27 @@ if "user_perfil" not in st.session_state:
     st.session_state.user_perfil = None
 
 # ============================================================
-# --- CAPA DE PERSISTENCIA NATIVA POR URL (SOLUCIÓN AL F5) ---
+# --- CAPA DE PERSISTENCIA SEGURA POR JWT (SOLUCIÓN AL F5) ---
 # ============================================================
-# Si el session_state se borró por F5, verificamos si quedó el token en la URL
-if st.session_state.user_auth is None and "token" in st.query_params:
-    token_url = st.query_params["token"]
+if st.session_state.user_auth is None and "jwt" in st.query_params:
+    jwt_url = st.query_params["jwt"]
     try:
-        # Rehidratamos el perfil consultando directamente a Supabase con el ID de la URL
-        perfil_recuperado = supabase.table("perfiles").select("*, sedes(nombre)").eq("id", token_url).single().execute()
-        if perfil_recuperado.data:
-            st.session_state.user_auth = {"id": token_url}
-            st.session_state.user_perfil = perfil_recuperado.data
+        user_resp = supabase.auth.get_user(jwt_url)
+        if user_resp and user_resp.user:
+            uid = user_resp.user.id
+            perfil_recuperado = supabase.table("perfiles").select("*, sedes(nombre)").eq("id", uid).single().execute()
+            if perfil_recuperado.data:
+                st.session_state.user_auth = {"id": uid, "email": user_resp.user.email}
+                st.session_state.user_perfil = perfil_recuperado.data
+        else:
+            st.query_params.clear()
     except Exception:
-        # Si el token es inválido o expiró, limpiamos los parámetros
         st.query_params.clear()
 
 # --- LÓGICA DE LOGIN ---
 def login_user(email, password):
     try:
-        response = supabase.auth.sign_in_with_password({"email": email, "password": password})
+        response = supabase.auth.sign_in_with_password({"email": email.strip(), "password": password})
         return response
     except Exception as e:
         st.error(f"Error de autenticación: {e}")
@@ -158,18 +137,13 @@ if st.session_state.user_auth is None:
         
         if submit:
             res = login_user(email, password)
-            if res and res.user:
-                # Consultar perfil con el join de sedes
+            if res and res.user and res.session:
                 try:
                     perfil = supabase.table("perfiles").select("*, sedes(nombre)").eq("id", res.user.id).single().execute()
-                    
                     if perfil.data:
                         st.session_state.user_auth = {"id": res.user.id, "email": res.user.email}
                         st.session_state.user_perfil = perfil.data
-                        
-                        # INYECTAMOS EL TOKEN EN LA URL (Persiste al F5)
-                        st.query_params["token"] = res.user.id
-                        
+                        st.query_params["jwt"] = res.session.access_token
                         st.success(f"Bienvenido, {perfil.data.get('nombre_vendedor', 'Usuario')}")
                         st.rerun()
                     else:
@@ -194,9 +168,13 @@ st.sidebar.info(f"📍 **Sede:** {nombre_sede}")
 st.sidebar.write(f"Rol: {'Administrador' if es_admin else 'Vendedor'}")
 
 if st.sidebar.button("🚪 Cerrar Sesión"):
+    try:
+        supabase.auth.sign_out()
+    except Exception:
+        pass
     # Limpiamos los parámetros de la URL de forma definitiva
     st.query_params.clear()
-    
+
     # Limpiar estado del servidor
     st.session_state.user_auth = None
     st.session_state.user_perfil = None
@@ -1179,7 +1157,7 @@ elif choice == "Historial de Ventas":
    if not es_admin:
        query_h = query_h.eq("sede_id", mi_sede_id)
        
-   hist = query_h.order("fecha_venta", desc=True).execute()
+   hist = query_h.order("fecha_venta", desc=True).limit(40).execute()
    
    if hist.data:
        # --- BUSCADOR INTEGRADO ---
