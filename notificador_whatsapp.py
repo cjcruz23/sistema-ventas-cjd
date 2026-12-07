@@ -61,22 +61,37 @@ def ejecutar_notificaciones():
     zona_co = pytz.timezone("America/Bogota")
     hoy = datetime.now(zona_co).date()
     fecha_objetivo = (hoy + timedelta(days=3)).strftime("%Y-%m-%d")
-    print(f"Buscando cuotas pendientes que vencen en 3 días ({fecha_objetivo})...")
+    print(f"Buscando cuotas activas que vencen en 3 días ({fecha_objetivo})...")
 
+    # Incluye 'Pendiente' y 'Abonada' según la lógica de recaudo en app.py
     respuesta = (
         supabase.table("plan_pagos")
-        .select("id, numero_cuota, valor_cuota, fecha_vencimiento, estado, recordatorio_3d_enviado, ventas(producto, clientes(nombre, telefono))")
+        .select("id, numero_cuota, monto, pagado, fecha_vencimiento, estado, recordatorio_3d_enviado, ventas(producto, estado, clientes(nombre, telefono))")
         .eq("fecha_vencimiento", fecha_objetivo)
-        .eq("estado", "Pendiente")
+        .in_("estado", ["Pendiente", "Abonada"])
         .eq("recordatorio_3d_enviado", False)
         .execute()
     )
 
     cuotas = respuesta.data or []
-    print(f"Cuotas encontradas para notificar: {len(cuotas)}")
+    print(f"Cuotas encontradas para evaluar: {len(cuotas)}")
 
     for cuota in cuotas:
         venta = cuota.get("ventas") or {}
+
+        # Ignorar cuotas de ventas marcadas como Anulado
+        if venta.get("estado") == "Anulado":
+            print(f"[OMITIDO] Cuota ID {cuota['id']} pertenece a venta anulada.")
+            continue
+
+        monto_total = float(cuota.get("monto") or 0)
+        monto_pagado = float(cuota.get("pagado") or 0)
+        saldo_pendiente = monto_total - monto_pagado
+
+        if saldo_pendiente < 1:
+            print(f"[OMITIDO] Cuota ID {cuota['id']} sin saldo pendiente.")
+            continue
+
         cliente = venta.get("clientes") or {}
         nombre = cliente.get("nombre", "Cliente")
         telefono_raw = cliente.get("telefono", "")
@@ -87,7 +102,7 @@ def ejecutar_notificaciones():
             continue
 
         telefono_wsp = formatear_telefono_co(telefono_raw)
-        valor_formateado = f"$ {int(float(cuota['valor_cuota'])):,}".replace(",", ".")
+        valor_formateado = f"$ {int(round(saldo_pendiente)):,}".replace(",", ".")
 
         enviado = enviar_plantilla_whatsapp(
             telefono_destino=telefono_wsp,
