@@ -1,0 +1,30 @@
+name: Recordatorios WhatsApp 3 Dias
+
+on:
+  schedule:
+    # 13:30 UTC = 8:30 AM hora Colombia (America/Bogota)
+    - cron: '30 13 * * *'
+  workflow_dispatch:
+
+jobs:
+  enviar-recordatorios:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependencias
+        run: pip install supabase requests pytz
+
+      - name: Ejecutar notificador de WhatsApp
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          META_WA_TOKEN: ${{ secrets.META_WA_TOKEN }}
+          META_PHONE_ID: ${{ secrets.META_PHONE_ID }}
+        run: python notificador_whatsapp.py
